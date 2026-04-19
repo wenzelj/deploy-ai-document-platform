@@ -1,0 +1,206 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8000}
+    image: ai-docs-frontend-local:${APP_VERSION:-1.0.0}
+    container_name: ai_docs_frontend
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  backend:
+    build:
+      context: ./backend
+    image: ai-docs-backend-local:${APP_VERSION:-1.0.0}
+    container_name: ai_docs_backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-documents}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change-me}
+      MINIO_BUCKET: ${MINIO_BUCKET:-documents}
+      MINIO_CONNECT_TIMEOUT: ${MINIO_CONNECT_TIMEOUT:-2}
+      MINIO_READ_TIMEOUT: ${MINIO_READ_TIMEOUT:-5}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-http://localhost:8000/data-sources/google-drive/callback}
+      GOOGLE_DRIVE_WEBHOOK_ADDRESS: ${GOOGLE_DRIVE_WEBHOOK_ADDRESS:-}
+    depends_on:
+      - postgres
+      - minio
+      - redis
+      - opensearch
+      - ollama
+    healthcheck:
+      test: ["CMD-SHELL", "command -v tesseract >/dev/null 2>&1 && python -c \"import pytesseract; pytesseract.get_tesseract_version()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  worker:
+    build:
+      context: ./backend
+    image: ai-docs-worker-local:${APP_VERSION:-1.0.0}
+    container_name: ai_docs_worker
+    command: ["celery", "-A", "app.tasks.celery", "worker", "--loglevel=info", "--concurrency=4"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-documents}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change-me}
+      MINIO_BUCKET: ${MINIO_BUCKET:-documents}
+      MINIO_CONNECT_TIMEOUT: ${MINIO_CONNECT_TIMEOUT:-2}
+      MINIO_READ_TIMEOUT: ${MINIO_READ_TIMEOUT:-5}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-http://localhost:8000/data-sources/google-drive/callback}
+      GOOGLE_DRIVE_WEBHOOK_ADDRESS: ${GOOGLE_DRIVE_WEBHOOK_ADDRESS:-}
+    depends_on:
+      - postgres
+      - minio
+      - redis
+      - opensearch
+      - ollama
+    healthcheck:
+      test: ["CMD-SHELL", "command -v tesseract >/dev/null 2>&1 && python -c \"import pytesseract; pytesseract.get_tesseract_version()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  postgres:
+    image: postgres:15
+    container_name: ai_docs_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-documents}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: ai_docs_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-change-me}
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  minio:
+    image: minio/minio:latest
+    container_name: ai_docs_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    container_name: ai_docs_opensearch
+    platform: linux/amd64
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      OPENSEARCH_JAVA_OPTS: ${OPENSEARCH_JAVA_OPTS:--Xms512m -Xmx512m}
+    ports:
+      - "${OPENSEARCH_PORT:-9200}:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  redis:
+    image: redis:7
+    container_name: ai_docs_redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: ai_docs_redisinsight
+    ports:
+      - "${REDISINSIGHT_PORT:-5540}:5540"
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ai_docs_ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: ai_docs_ollama_init
+    depends_on:
+      - ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "
+      ollama pull phi3:mini;
+      ollama pull nomic-embed-text;
+      ollama pull llava;
+      ollama pull qwen3:14b;
+      "
+    restart: "no"
+    networks:
+      - app_network
+
+networks:
+  app_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  minio_data:
+  opensearch_data:
+  ollama_data:
